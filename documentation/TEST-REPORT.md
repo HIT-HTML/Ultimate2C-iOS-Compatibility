@@ -88,9 +88,18 @@ a byte changed outside the six declared offsets.
 | Claim | How verified | Result |
 | --- | --- | --- |
 | BLE identity is the only `2dc8:` BLE record | regex scan for `c8 2d`, each hit classified | 1 BLE record, 3 USB descriptors |
-| Nothing references the PnP address | scanned whole image for LE `0x113DC` and `0x173DC` | **zero hits** for both |
+| The record is referenced, but by data not code | scanned payload for u32 equal to the record's **flash** address, then checked the nearby length field | exactly **1** reference, an attribute entry at DAT `0x115b4` whose length field is `0x7`, matching the 7-byte record |
+| The table layout interpretation is right | applied the same test to the report descriptor | 1 reference at DAT `0x117c4`, length field `0x74` = 116 bytes, the descriptor's real size |
 | USB identity is separate | the 3 `12 01…` USB device descriptors parse at `0x11998`, `0x119ac`, `0x11b10` | separate records (`0x301d`, `0x310a`, `0x301b`) |
-| PnP record is inline GATT data | hexdump of `0x112b0–0x113E8` attribute table | value sits inline, referenced positionally |
+| PnP record is inline GATT data | hexdump of the attribute table around the record | value sits inline; the attribute entry points at it and declares length 7 |
+
+**A correction, recorded because it changed a conclusion.** The first version of this scan searched for the
+record's address as `0x173DC` and reported zero references. That address was wrong: the flash mapping is
+`0x6000 + DAT − 0x1c`, which puts the record at **`0x173c0`**, not `0x173dc` — the same four-byte header
+mistake that had already produced a wrong CRC earlier in the project. The corrected scan finds one reference.
+The conclusion is unaffected and if anything better supported: a single static attribute declaration is
+weaker evidence of runtime computation than the absence of any reference would have been, and the matching
+declared length proves the patch does not disturb the record's shape.
 
 ### 1.6 Apple database claims
 

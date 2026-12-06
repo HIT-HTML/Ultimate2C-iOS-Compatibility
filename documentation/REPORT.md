@@ -30,10 +30,16 @@ three USB device descriptors (DAT `0x11998` → `2dc8:301d`, `0x119ac` → `2dc8
 `2dc8:301b`) and one BLE record. The USB descriptors are **separate structures**, so changing the Bluetooth
 record cannot alter wired or 2.4 GHz identity.
 
-**Verified:** the record is inline data in the GATT attribute table at DAT `0x112b0`–`0x113E8`, which
-references it positionally. Searching the whole image for a little-endian pointer to either `0x113DC` or its
-flash address `0x173DC` returns **zero hits** — no code rebuilds this value at boot, so patching the bytes
-is sufficient and permanent.
+**Verified:** the record is inline data in the GATT attribute table, and it is referenced from **exactly one**
+place: a table entry at DAT `0x115b4` whose declared length field (DAT `0x115ac`) is `0x00000007` — precisely
+the 7-byte PnP record. The same structure holds the report descriptor, referenced once at DAT `0x117c4` with
+declared length `0x74` (116 bytes, matching the descriptor's real size), so the table layout
+`marker(2) · length(u32) · value-address(u32) · type-address(u32)` is confirmed by two independent entries.
+
+That single reference is an attribute *declaration* pointing at static data, not code that builds the value.
+The product ID is therefore a stored constant that the GATT server serves as-is; it is never computed at
+runtime, so patching the bytes changes what the controller reports. The declared length stays 7, so the
+record's shape is unchanged.
 
 ### 1.2 Apple's admission is identity → profile, and never looks at the descriptor
 
@@ -142,7 +148,8 @@ reached the same `0x6002` identity patch, and my byte-for-byte rebuild reproduce
 ### Confirmed on this machine or this hardware
 
 - Stock identity `2dc8:301b`, version `0x0001`, from both the firmware image and live `ioreg`.
-- The PnP record is the only BLE identity in the image, and nothing in code references it.
+- The PnP record is the only BLE identity in the image, and the one reference to it is a static GATT
+  attribute declaration — never a runtime computation.
 - USB descriptors are separate records, so 2.4 GHz / wired identity is structurally unaffected.
 - No report-descriptor validation exists anywhere in Apple's GameController DB.
 - `0x301b` is absent from both match layers; `0x6002` is present at `v11720/p24578/r1`.
