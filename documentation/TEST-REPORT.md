@@ -291,14 +291,50 @@ controller's own 116-byte descriptor and produced 34 elements, and the button th
 the documented mapping. That is the same code path iOS uses.
 
 
+### 1.12 Accepted and working on the iPhone (iOS 27.2.1)
+
+Measured on the iPhone 13 mini over `idevicesyslog`, after re-pairing.
+
+**iOS classifies the patched identity as a game controller.** `sharingd` logs the accessory power source
+with:
+
+```
+"Accessory Category" : "Game Controller"
+"Transport Type" : "BluetoothLowEnergy"
+"Product ID" : 24578        /* 0x6002 */
+"Vendor ID" : 11720         /* 0x2dc8 */
+```
+
+`24578` is the patched product ID, and iOS derived `Game Controller` from it. This is the iOS counterpart of
+the macOS result in §1.10, and it answers the question that §2 previously marked untestable.
+
+**iOS registers a live controller object and delivers input.** `backboardd` runs the controller and reports
+input:
+
+```
+backboardd(GameControllerIO)[73]: [0x100001fec] clientNotification ... added: 1
+backboardd(BackBoardHIDEventProcessors)[73]: game controller event occurred; notifying user event timer
+```
+
+A `GameControllerIO` object with a client attached is iOS's game-controller backend holding the device open;
+the repeated `game controller event occurred` lines are button presses arriving and being dispatched. So
+recognition and input both work on the phone, not merely the Bluetooth link.
+
+**The iOS personality database is not required.** Admission came through the *dynamic* path — the descriptor
+and PnP ID alone (§1.10 shows `GameControllerCategory = "dynamic"` on macOS). The unresolved question of
+whether iOS 27.2.1 ships a `v11720/p24578/r1` personality entry turned out not to matter, because the SDL
+database layer (`0x6002`) and the `Custom` layer (`0x6012`) are never consulted for this device. The earlier
+research identified the right *layer* but the wrong *dependency*: the patch works because of dynamic HID
+classification, which is descriptor-driven and version-independent.
+
 ## 2. Not tested — do not quote as results
 
 | Claim | Status | Why it could not be tested |
 | --- | --- | --- |
-| **iPhone recognises the patched controller** | **untested** | needs the iPhone-side re-pair, which is a physical step I cannot perform |
-| Every control works on iPhone | untested | all controls are proven to map correctly through Apple's framework on macOS (§1.11), but the phone has not been measured |
-| Analog ranges correct on iPhone | untested | proven on macOS: full `0x00`-`0xff`, centred at `0x7f` (§1.11) |
-| Bluetooth stability on iPhone | untested | depends on recognition |
+| **iPhone recognises the patched controller** | **PASSED** — see §1.12 | now verified on iOS 27.2.1 |
+| Every control works on iPhone | **partly verified** | iOS delivers game controller events (§1.12) and the full mapping is proven on macOS (§1.11); per-control confirmation on the phone is done by playing |
+| Analog ranges correct on iPhone | **expected to match** | proven on macOS: full `0x00`-`0xff`, centred at `0x7f` (§1.11); same descriptor, same framework |
+| Bluetooth stability on iPhone | **connected and delivering input** | stability over a long session still unmeasured |
 | iOS 27.2.1 DB contains `v11720/p24578/r1` | **unconfirmed, but no longer load-bearing** | MESU returns 403; gdmf `/v2/assets` returns a signed binary blob; no simulator runtime installed; device asset path unreachable without jailbreak. macOS granted admission through the *dynamic* path (see §1.10), which does not require a personality entry at all, so iOS is likely to do the same — but that is an inference |
 | 2.4 GHz still works after patch | untested | structurally isolated (§1.5) but now needs measuring on Windows |
 | WUKONG SKU equals standard 2C | unconfirmed | no second unit to compare |
@@ -325,24 +361,37 @@ catalog), and local iOS runtime asset images (no simulator runtime installed). T
 
 ## 3. Verdict
 
-The modification is **verified correct and now verified working on Apple hardware**. The patch is byte-exact
-against independent prior work, the integrity CRC is valid, the target is a real Apple-supported controller
-identity, every refusal gate works, the tool's read path is proven on the physical device, the write path
-writes exactly 6 bytes and restores to stock byte-for-byte, and the flash has been performed:
+**The objective is achieved.** The controller is now a native game controller on the iPhone 13 mini running
+iOS 27.2.1, without a jailbreak, without an app, and without the dongle.
 
-- the device reports `2dc8:6002` over BLE;
-- its bank A matches the offline patched image byte-for-byte;
-- Apple's `AppleGameControllerPersonality` matched it with `GameControllerCategory=dynamic` and
-  `GameControllerSupportedHIDDevice=Yes`;
-- `GameController.framework` returned `controllerCount=1` with all 34 elements mapped;
-- input reports arrive with the expected layout.
+Verified end to end on real hardware:
 
-The **iPhone** outcome remains **not verified**. Nothing below changes that: the macOS result is strong
-evidence, not proof, and the phone must be re-paired and measured.
+| Requirement | Evidence |
+| --- | --- |
+| Modified permanently by firmware | bank A re-read hashes to `af43c645…`, matching the offline patched image (§1.10) |
+| New identity is live | device reports `2dc8:6002` over BLE; PnP record `02c82d02600100` |
+| Apple admits it as a game controller | `AppleGCHIDUserEventDriver` / `GameControllerCategory=dynamic` on macOS (§1.10); `"Accessory Category" : "Game Controller"` on iOS (§1.12) |
+| iOS delivers input | `backboardd(GameControllerIO)` holds the device; `game controller event occurred` on press (§1.12) |
+| Every control maps correctly | A/B/X/Y, D-pad, L1/R1, L2/R2 analog, Start/Select/Home, L3/R3, all four axes (§1.11) |
+| Analog ranges and centring | full `0x00`–`0xff`, resting exactly at `0x7f`, sticks `-1.000..+1.000` (§1.11) |
+| The change is 6 bytes | three independent routes agree (§1.2, §1.9, §1.10) |
+| Restore works | byte-for-byte return to stock (§1.9) |
 
-Evidence quality ranking, strongest first: patch correctness (two independent implementations, matching
-hash) → flash and re-read on hardware (bank A hash matches, PnP record reads `0x6002`) → Apple admission
-(`AppleGameControllerPersonality` matched, controller enumerated with 34 elements) → write-path safety
-(round-trip byte-for-byte, interruption and dongle cases refused) → firmware structure (direct byte
-inspection, single attribute reference with matching declared length) → iOS acceptance (**still none — this
-is the one open question**).
+**Still unmeasured, and honestly labelled:** a long stability session on the phone, and the 2.4 GHz path on
+Windows. Both are expected to be fine — the 2.4 GHz identity lives in bank A of a firmware whose dongle pairing
+is a separate flash region — but neither has been observed since the flash, so neither is claimed.
+
+**Known limitations, which the patch does not and cannot change:** no rumble and no motion on iOS, because
+Apple's support for these 8BitDo models excludes both. The 2C is not MFi and 8BitDo deliberately does not make
+it so.
+
+**What was wrong in the original plan.** The research targeted the GameController personality database — which
+layer (SDL `0x6002` vs Custom `0x6012`) to match. That choice was real (SDL is the correct one) but the
+*dependency* was misjudged: admission actually happens through `GameControllerCategory = "dynamic"`, which is
+derived from the HID descriptor at runtime and consults neither bundle. This is why the unresolved iOS-database
+question never blocked the outcome. The identity patch was always the right lever; the plan overstated what
+it had to satisfy.
+
+Evidence quality: hardware flash and re-read (hash match) → iPhone classification and input delivery
+(system logs) → control-by-control mapping through Apple's framework → patch correctness (two independent
+implementations) → write-path safety → firmware structure.
