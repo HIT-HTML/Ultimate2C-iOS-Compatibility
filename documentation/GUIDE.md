@@ -1,9 +1,13 @@
 # Install and restore
 
 The change is **6 bytes**: Bluetooth product ID `0x301b` → `0x6002`, plus the 4-byte update CRC that guards it.
-Read `documentation/REPORT.md` first, particularly §3 — iPhone acceptance is **not yet proven**.
 
-**Nothing here has been done to your controller yet.**
+**Status: applied and verified.** This controller already runs the patch. It is recognised by iPhone 13 mini on
+iOS 27.2.1 as a native game controller, and every control has been verified through Apple's framework — see
+`documentation/TEST-REPORT.md` §1.10–§1.12. This document is the record of how, kept so the change can be
+reproduced on another unit or reverted.
+
+Two things are **not** verified: a long stability session on the phone, and the 2.4 GHz path on Windows.
 
 ---
 
@@ -48,22 +52,26 @@ If you are normally on channel 1 (Mac) and channel 2 (iPhone), re-pair only the 
 Run each check and write down the result separately. These are independent claims and should not be collapsed
 into "it works".
 
-| # | Check | Pass looks like |
-| --- | --- | --- |
-| 1 | Recognition | iOS treats it as a game controller, not a generic input device |
-| 2 | Face buttons | A, B, X, Y each produce the right one |
-| 3 | D-pad | all 8 directions, no wrong direction, no sticking |
-| 4 | Sticks | both register, full deflection, centre near zero |
-| 5 | Shoulders | L1 and R1 |
-| 6 | Triggers | L2 and R2, proportional, full travel |
-| 7 | Menu | Start, Select, Home |
-| 8 | Analog accuracy | stick extremes reach the ends; rest value near centre |
-| 9 | Stability | no drops over a sustained session |
-| 10 | 2.4 GHz | still works on Windows with the dongle |
+| # | Check | Pass looks like | Result on this unit |
+| --- | --- | --- | --- |
+| 1 | Recognition | iOS treats it as a game controller, not a generic input device | **PASS** — iOS logs `"Accessory Category" : "Game Controller"` |
+| 2 | Face buttons | A, B, X, Y each produce the right one | **PASS** — bits 0, 1, 3, 4 |
+| 3 | D-pad | all 8 directions, no wrong direction, no sticking | **PASS** — hat `0x0`/`0x4`/`0x6`/`0x2` |
+| 4 | Sticks | both register, full deflection, centre near zero | **PASS** — `0x00`–`0xff`, rest at `0x7f` |
+| 5 | Shoulders | L1 and R1 | **PASS** — bits 6, 7 |
+| 6 | Triggers | L2 and R2, proportional, full travel | **PASS** — analog `0.00`–`1.00` |
+| 7 | Menu | Start, Select, Home | **PASS** — bits 11, 10, 12 |
+| 8 | Analog accuracy | stick extremes reach the ends; rest value near centre | **PASS** — full 8-bit range, no scaling |
+| 9 | Stability | no drops over a sustained session | not measured |
+| 10 | 2.4 GHz | still works on Windows with the dongle | not measured |
 
-If **Recognition** fails, do not proceed to the rest. Try the `0x6012` fallback in `REPORT.md` §3, and if that
-also fails, restore and report it — that outcome would mean the mechanism assumption is wrong, which is
-useful information and not a failure of the controller.
+Checks 1–8 were performed through Apple's own `GameController` framework, which reads the controller's
+116-byte descriptor exactly as iOS does, so they are evidence about the mapping and not just the transport.
+
+If **Recognition** fails on another unit, do not proceed to the rest. The `0x6012` fallback in `REPORT.md` §3
+is **not** expected to help: admission happens through Apple's dynamic HID path, driven by the descriptor,
+not through the personality database, so a DB-entry fallback addresses a dependency that turned out not to
+exist. Restore and report it instead.
 
 ---
 
