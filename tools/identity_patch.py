@@ -450,13 +450,14 @@ def _write(dat: bytes, patched: bytes, a, what: str) -> int:
 
 
 def _pending_update(boot, ch, backup: bytes) -> bool:
-    """The 52-byte update record lives at 0x3F000; byte +0x0c is the version x100. A record that is neither
-    blank nor already this firmware means an update is staged."""
-    rec = boot.read(ch, 0x3F000, 0x40)
-    if rec == b"\xff" * len(rec):
-        return False
-    ver = rec[0x0C]
-    return ver not in (0x6D, 0xFF)   # 0x6d = 109 = v1.09; 0xff = never written
+    """Whether a firmware update is staged and could replace this write at the next start.
+
+    Uses the toolkit's own definition (ops/probe.pending_update): the 52-byte record at 0x3F000 holds the
+    staged update's magic at +0x18 and its length at +0x20. Zero or blank in both means nothing is staged.
+    An earlier version of this function guessed from the version byte at +0x0c, which reads 0x6d for this
+    firmware but says nothing about whether an update is queued."""
+    rec = boot.read(ch, 0x3F000, 0x24)
+    return any(f not in (bytes(4), b"\xff" * 4) for f in (rec[0x18:0x1C], rec[0x20:0x24]))
 
 
 def main(argv: list[str] | None = None) -> int:

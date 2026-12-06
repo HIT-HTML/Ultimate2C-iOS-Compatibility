@@ -132,7 +132,67 @@ dasd[87] <Notice>: com.apple.GameController.mobileasset.DB.update:A9A169:[
 The same MobileAsset DB update activity exists on iOS as on macOS, which is what makes the personality
 database the relevant admission path on the phone too.
 
-### 1.9 Write path, exercised against the bootloader simulator
+### 1.10 Flash performed on hardware, and macOS admission (real hardware)
+
+The controller was flashed and restarted. Each line below is an observation, not an inference.
+
+**Entry into update mode** was reached in software, not by the LB+RB physical step. The app protocol's
+`81 05 00 51 00` (`app.enter_update_mode`) flags a restart that the bootloader honours. That required opening
+the vendor HID interface (`usage_page 65402`) — the `usage_page 1` interface never answers — and calling
+`probe.check_not_dongle` first, which raises if `0x10000` reads blank (a paired dongle). Update mode appeared
+in 3.0 s and the bootloader identified as `0x301b`, the controller, not the dongle's `0x301c`.
+
+**The write** reported 6 bytes changed and its internal read-back verified.
+
+**Independent re-read of bank A** after the write:
+
+| Check | Result |
+| --- | --- |
+| Bank A SHA-256 | `af43c6454eca3b8d4d46ac945ecd44ae07d73349cf6b66fc08247569b3b07e9d` |
+| Equals the offline patched image | **yes** |
+| Equals stock | no |
+| On-device PnP record | `02 c8 2d 02 60 01 00` → source 2, vendor `0x2dc8`, product `0x6002`, version `0x0001` |
+
+**After restart** the device enumerates as `2dc8:6002` over Bluetooth Low Energy.
+
+**Apple admission on macOS.** This is the first direct evidence of Apple's own decision, and it is positive:
+
+```
+ioreg:  "GameControllerSupportedHIDDevice" = Yes
+        "GameControllerCategory" = "dynamic"
+        IOPersonalityPublisher = com.apple.driver.AppleGameControllerPersonality
+          -> AppleGCHIDUserEventDriver   "GameControllerSupport" = Yes
+        PrimaryUsage = 5 (Game Pad), PrimaryUsagePage = 1
+        ProductID = 24578 (0x6002), VendorID = 11720, VersionNumber = 1, VendorIDSource = 2
+```
+
+`system_profiler` independently reports `Minor Type: Gamepad`. So the patched identity lands on a real
+`AppleGameControllerPersonality` match with a game-controller category — the mechanism this whole approach
+targets, confirmed working rather than assumed.
+
+**GameController.framework accepted it as a controller**, with every control mapped:
+
+```
+controllerCount=1
+vendor=8BitDo Ultimate 2C Wireless  category=HID
+elements=34
+```
+
+All of `Button A`, `Button B`, `Button X`, `Button Y`, `Button Menu`, `Button Options`, `Button Home`,
+`Direction Pad` (+ four directions), `Left/Right Shoulder`, `Left/Right Trigger`,
+`Left/Right Thumbstick` (+ axes, directions and buttons) are present. Input reports flow:
+`01 0f 7f 7f 7f 7f 00 00 00 00 00` — report ID 1, hat `0x0f` (centred), four sticks/triggers at `0x7f`
+(centre for the unsigned 8-bit axes), buttons and battery zero.
+
+**A trap worth recording:** `GCController.controllers()` returns `0` from a command-line tool unless
+`GCController.shouldMonitorBackgroundEvents = true` is set, because a CLI tool is never the frontmost
+application. The first three probe runs returned `0` for that reason alone and would have been misread as
+"macOS rejected the controller". The kernel evidence above shows admission had already succeeded. Anyone
+repeating this test must set that flag, or they will reach the wrong conclusion.
+
+Also note `category=HID` and `attached=false`: this is the dynamic path Apple derives from the descriptor,
+not an `MFi`/`Xbox` profile. It is enough for native recognition.
+
 
 The vendored toolkit ships a bootloader simulator that reproduces real NOR behaviour — a write is
 `sector &= data`, so bits can only be cleared, never set. That makes it a genuine test of the erase
