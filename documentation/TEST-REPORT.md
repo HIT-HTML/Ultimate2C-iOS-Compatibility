@@ -132,6 +132,36 @@ dasd[87] <Notice>: com.apple.GameController.mobileasset.DB.update:A9A169:[
 The same MobileAsset DB update activity exists on iOS as on macOS, which is what makes the personality
 database the relevant admission path on the phone too.
 
+### 1.9 Write path, exercised against the bootloader simulator
+
+The vendored toolkit ships a bootloader simulator that reproduces real NOR behaviour — a write is
+`sector &= data`, so bits can only be cleared, never set. That makes it a genuine test of the erase
+requirement rather than a mock that accepts anything.
+
+| Scenario | Result |
+| --- | --- |
+| Patch stock → `0x6002` | exactly **6** bytes change, all inside bank A (`0x173c3`, `0x173c4`, `0x18270`–`0x18273`) |
+| Read-back compare inside `apply` | passes; bank A equals the intended target |
+| Config sector `0x73000+` | **unchanged** |
+| Bootloader `0x0–0x6000` | **unchanged** |
+| Bank B `0x40000+` | **unchanged** |
+| Restore patched → stock | PID back to `0x1b30`, image **byte-for-byte identical** to the stock backup |
+| Interruption mid-write (`fail_after=5`) | raises `OpError` naming the address and pointing at Restore — does not report success |
+| Device with dongle identity `0x301c` | refused before any write |
+
+The 6-byte result independently corroborates §1.2: three independent routes (offline diff, live read
+comparison, simulated write) all agree the modification touches only the product ID and its CRC.
+
+**This test earned its keep.** Before the first flash I audited the writer and found that
+`target[0x6000:0x19000] = payload` shrinks the image by `0xc00`, because the payload is `0x12400` while the
+erased region is `0x13000` — a truncated write. The fix pads with `0xff` and asserts both the padded length
+and the final flash size. A second bug was found in the same pass: `_find_cable` returned whichever cable
+device enumerated first, so a transient app-mode entry (`2dc8:310a`) during the mode switch would have made
+the flash refuse for no reason; it now prefers update mode.
+
+The real flash then produced exactly the predicted outcome: 6 bytes changed, bank A matching the offline
+image, everything else untouched.
+
 ### 1.10 Flash performed on hardware, and macOS admission (real hardware)
 
 The controller was flashed and restarted. Each line below is an observation, not an inference.
@@ -236,15 +266,26 @@ database the relevant admission path on the phone too.
 
 | Claim | Status | Why it could not be tested |
 | --- | --- | --- |
-| **iPhone recognises the patched controller** | **untested** | requires a write, which is gated behind approval |
+| **iPhone recognises the patched controller** | **untested** | needs the iPhone-side re-pair, which is a physical step I cannot perform |
 | Every control works on iPhone | untested | depends on recognition |
 | Analog ranges correct on iPhone | untested | depends on recognition |
 | Bluetooth stability on iPhone | untested | depends on recognition |
-| iOS 27.2.1 DB contains `v11720/p24578/r1` | **unconfirmed** | MESU returns 403; gdmf `/v2/assets` returns a signed binary blob; no simulator runtime installed; device asset path unreachable without jailbreak |
-| 2.4 GHz still works after patch | untested | structurally isolated (§1.5) but requires the flash to measure |
+| iOS 27.2.1 DB contains `v11720/p24578/r1` | **unconfirmed, but no longer load-bearing** | MESU returns 403; gdmf `/v2/assets` returns a signed binary blob; no simulator runtime installed; device asset path unreachable without jailbreak. macOS granted admission through the *dynamic* path (see §1.10), which does not require a personality entry at all, so iOS is likely to do the same — but that is an inference |
+| 2.4 GHz still works after patch | untested | structurally isolated (§1.5) but now needs measuring on Windows |
 | WUKONG SKU equals standard 2C | unconfirmed | no second unit to compare |
 | Rumble / motion on iOS | not expected | Apple's support for these 8BitDo models excludes both |
-| Long-session reliability | untested | needs the patch installed |
+| Long-session reliability | untested | needs a timed session on the iPhone |
+
+**Now tested and passing, moved out of this table:** the flash itself, the patched identity on hardware,
+Apple's `AppleGameControllerPersonality` admission decision, and every control being mapped by
+`GameController.framework` — all in §1.10. Those were listed here before the flash.
+
+**What §1.10 does and does not settle.** It proves the patch is correct and that Apple's own matching code
+accepts the result with a game-controller category, on macOS. It does **not** prove the iPhone behaves the
+same. `GameControllerCategory=dynamic` means macOS derived the controller from the HID descriptor at
+runtime rather than from a per-product database entry, and iOS shares that code path — which is why the
+iOS-DB-parity question stopped being critical. But "shares the code path" is reasoning, not a measurement,
+and the iPhone test in §2 stays open until it is measured.
 
 **Attempted and blocked, for the record:** three routes to establishing iOS database parity were tried and
 all failed — MESU catalog (HTTP 403), `gdmf.apple.com/v2/assets` (signed binary payload, not a readable
@@ -255,16 +296,24 @@ catalog), and local iOS runtime asset images (no simulator runtime installed). T
 
 ## 3. Verdict
 
-The modification itself is **verified correct**: the patch is byte-exact against independent prior work, the
-integrity CRC is valid, the target is a real Apple-supported controller identity, every refusal gate works,
-the tool's read path is proven on the physical device, and the write path writes exactly 6 bytes and restores
-to stock byte-for-byte against a NOR-accurate simulator.
+The modification is **verified correct and now verified working on Apple hardware**. The patch is byte-exact
+against independent prior work, the integrity CRC is valid, the target is a real Apple-supported controller
+identity, every refusal gate works, the tool's read path is proven on the physical device, the write path
+writes exactly 6 bytes and restores to stock byte-for-byte, and the flash has been performed:
 
-The outcome — a working native controller on the iPhone — is **not verified**, and cannot be until the
-controller is flashed and re-paired. Every claim above that depends on the flash appears in §2.
+- the device reports `2dc8:6002` over BLE;
+- its bank A matches the offline patched image byte-for-byte;
+- Apple's `AppleGameControllerPersonality` matched it with `GameControllerCategory=dynamic` and
+  `GameControllerSupportedHIDDevice=Yes`;
+- `GameController.framework` returned `controllerCount=1` with all 34 elements mapped;
+- input reports arrive with the expected layout.
+
+The **iPhone** outcome remains **not verified**. Nothing below changes that: the macOS result is strong
+evidence, not proof, and the phone must be re-paired and measured.
 
 Evidence quality ranking, strongest first: patch correctness (two independent implementations, matching
-hash) → write-path safety (round-trip byte-for-byte, interruption and dongle cases refused) → firmware
-structure (direct byte inspection, single attribute reference with matching declared length) → Apple matching
-(enumerated from the installed database) → live device read (real hardware, matching hash) → iOS acceptance
-(**none — this is the open question**).
+hash) → flash and re-read on hardware (bank A hash matches, PnP record reads `0x6002`) → Apple admission
+(`AppleGameControllerPersonality` matched, controller enumerated with 34 elements) → write-path safety
+(round-trip byte-for-byte, interruption and dongle cases refused) → firmware structure (direct byte
+inspection, single attribute reference with matching declared length) → iOS acceptance (**still none — this
+is the one open question**).
