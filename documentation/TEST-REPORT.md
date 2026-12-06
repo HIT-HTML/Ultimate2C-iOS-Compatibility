@@ -132,6 +132,44 @@ dasd[87] <Notice>: com.apple.GameController.mobileasset.DB.update:A9A169:[
 The same MobileAsset DB update activity exists on iOS as on macOS, which is what makes the personality
 database the relevant admission path on the phone too.
 
+### 1.9 Write path, exercised against the bootloader simulator
+
+The vendored toolkit ships a bootloader simulator that reproduces real NOR behaviour — a write is
+`sector &= data`, so bits can only be cleared, never set. That makes it a genuine test of the erase
+requirement rather than a mock that accepts anything.
+
+| Scenario | Result |
+| --- | --- |
+| Patch stock → `0x6002` | exactly **6** bytes change, all inside bank A (`0x173c3`, `0x173c4`, `0x18270`–`0x18273`) |
+| Read-back compare inside `apply` | passes; bank A equals the intended target |
+| Config sector `0x73000+` | **unchanged** |
+| Bootloader `0x0–0x6000` | **unchanged** |
+| Bank B `0x40000+` | **unchanged** |
+| Restore patched → stock | PID back to `0x1b30`, image **byte-for-byte identical** to the stock backup |
+| Interruption mid-write (`fail_after=5`) | raises `OpError` naming the address and pointing at Restore — does not report success |
+| Device with dongle identity `0x301c` | refused before any write |
+
+The 6-byte result independently corroborates §1.2: three independent routes (offline diff, live read
+comparison, simulated write) all agree the modification touches only the product ID and its CRC.
+
+**This test earned its keep.** Before the first flash I audited the writer and found that
+`target[0x6000:0x19000] = payload` shrinks the image by `0xc00`, because the payload is `0x12400` while the
+erased region is `0x13000` — a truncated write. The fix pads with `0xff` and asserts both the padded length
+and the final flash size. A second bug was found in the same pass: `_find_cable` returned whichever cable
+device enumerated first, so a transient app-mode entry (`2dc8:310a`) during the mode switch would have made
+the flash refuse for no reason; it now prefers update mode.
+
+
+
+Captured from the connected iPhone:
+
+```
+dasd[87] <Notice>: com.apple.GameController.mobileasset.DB.update:A9A169:[
+```
+
+The same MobileAsset DB update activity exists on iOS as on macOS, which is what makes the personality
+database the relevant admission path on the phone too.
+
 ---
 
 ## 2. Not tested — do not quote as results
@@ -159,11 +197,14 @@ catalog), and local iOS runtime asset images (no simulator runtime installed). T
 
 The modification itself is **verified correct**: the patch is byte-exact against independent prior work, the
 integrity CRC is valid, the target is a real Apple-supported controller identity, every refusal gate works,
-and the tool's read path is proven on the physical device.
+the tool's read path is proven on the physical device, and the write path writes exactly 6 bytes and restores
+to stock byte-for-byte against a NOR-accurate simulator.
 
 The outcome — a working native controller on the iPhone — is **not verified**, and cannot be until the
 controller is flashed and re-paired. Every claim above that depends on the flash appears in §2.
 
 Evidence quality ranking, strongest first: patch correctness (two independent implementations, matching
-hash) → firmware structure (direct byte inspection, zero-hit pointer scan) → Apple matching (enumerated from
-the installed database) → live device read (real hardware, matching hash) → iOS acceptance (**none**).
+hash) → write-path safety (round-trip byte-for-byte, interruption and dongle cases refused) → firmware
+structure (direct byte inspection, single attribute reference with matching declared length) → Apple matching
+(enumerated from the installed database) → live device read (real hardware, matching hash) → iOS acceptance
+(**none — this is the open question**).
