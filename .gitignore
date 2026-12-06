@@ -1,0 +1,27 @@
+# Firmware binaries are never committed.
+#
+# Official stock firmware is a vendor download, not project source. Patched images are derived from it and
+# are not distributed here either. Both are reproducible from the vendor file with tools/identity_patch.py,
+# so there is nothing to gain by committing them and a real cost if a stale copy is mistaken for current.
+#
+# The full flash backup holds device-unique material (Bluetooth bond records, pairing keys, per-device
+# calibration, MAC). It must never leave this machine. See CONTRIBUTING notes in documentation/REPORT.md.
+firmware/original/*.dat
+firmware/patched/*.dat
+firmware/backups/
+firmware/analysis/*.bin
+
+# Anything that could carry device identity out of the project.
+*.bin
+logs/*.txt
+logs/*.log
+
+# Tool output and caches.
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Third-party clones: document the commit in documentation/ rather than vendoring their history.
+repositories/
+# Compiled probe binary; source is tools/gc_probe.swift.
+tools/gc_probe
