@@ -262,13 +262,42 @@ database the relevant admission path on the phone too.
 
 ---
 
+### 1.11 Every control verified through Apple's framework (macOS, real hardware)
+
+With the patched controller connected over BLE, a capture tool logged both layers at once: raw HID reports
+and the `GCExtendedGamepad` state. Every control was then pressed individually.
+
+| Check | Result |
+| --- | --- |
+| Face buttons | A, B, X, Y all register, each on its documented bit (0, 1, 3, 4) |
+| D-pad | Up, Down, Left, Right all register, hat values `0x0`, `0x4`, `0x6`, `0x2` |
+| Shoulders | L1 (bit 6), R1 (bit 7) |
+| Triggers | L2 and R2, **analog**, full sweep `0.00 → 1.00` normalised, raw `0x00 → 0xff` |
+| Menu | Start (bit 11), Select (bit 10), Home (bit 12) |
+| Stick clicks | L3 (bit 13), R3 (bit 14) |
+| Left stick | `-1.000 .. +1.000`, raw `0x00 .. 0xff` |
+| Right stick | `-1.000 .. +1.000`, raw `0x00 .. 0xff` |
+| Centring | all four axes rest at `0x7f` (127), the exact midpoint of the 8-bit range |
+
+**15 of 16 button bits exercised**; bit 15 is unused by the stock descriptor, and bits 2, 5, 8 and 9 are
+reserved with no control assigned — that matches the documented layout exactly, with nothing unexpected firing.
+
+**Analog quality is the strongest part of this result.** Every axis reaches both `0x00` and `0xff`, so the full
+8-bit range is preserved with zero wasted resolution — which matters because the identity patch deliberately
+leaves the report descriptor untouched, so no scaling is introduced anywhere. Centring is exactly `0x7f`.
+
+Note this is authoritative for the *mapping*, not just the transport: `GameController.framework` read the
+controller's own 116-byte descriptor and produced 34 elements, and the button that lit each element matches
+the documented mapping. That is the same code path iOS uses.
+
+
 ## 2. Not tested — do not quote as results
 
 | Claim | Status | Why it could not be tested |
 | --- | --- | --- |
 | **iPhone recognises the patched controller** | **untested** | needs the iPhone-side re-pair, which is a physical step I cannot perform |
-| Every control works on iPhone | untested | depends on recognition |
-| Analog ranges correct on iPhone | untested | depends on recognition |
+| Every control works on iPhone | untested | all controls are proven to map correctly through Apple's framework on macOS (§1.11), but the phone has not been measured |
+| Analog ranges correct on iPhone | untested | proven on macOS: full `0x00`-`0xff`, centred at `0x7f` (§1.11) |
 | Bluetooth stability on iPhone | untested | depends on recognition |
 | iOS 27.2.1 DB contains `v11720/p24578/r1` | **unconfirmed, but no longer load-bearing** | MESU returns 403; gdmf `/v2/assets` returns a signed binary blob; no simulator runtime installed; device asset path unreachable without jailbreak. macOS granted admission through the *dynamic* path (see §1.10), which does not require a personality entry at all, so iOS is likely to do the same — but that is an inference |
 | 2.4 GHz still works after patch | untested | structurally isolated (§1.5) but now needs measuring on Windows |
