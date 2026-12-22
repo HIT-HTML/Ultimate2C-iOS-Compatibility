@@ -26,7 +26,8 @@ This repository is the hardware-verified record of the work. It documents two fi
 | Controller settings (dead zones, stick/trigger ranges, L4/R4 mapping, vibration strength, idle timeout, button layout) | Verified over cable: setting vibration to 0 silenced rumble, reloading defaults restored it |
 | Several Bluetooth devices (4 pairing channels) | Record present and valid; controller is on channel 3. Physical power-on switching not yet tested |
 | Fixes + Processor rest + battery log | Installed; battery log parsed (3 power-ons, 14 min, 14.98 ms logged interval) |
-| Battery level by cable | Verified: 100%, 4225 mV |
+| Battery level (measured table) | Installed; firmware read 100%, 4236 mV by cable. Full-discharge accuracy not tested |
+| Battery alerts | Installed: ring blink and motor pulses for low battery and charging start/complete. Not yet observed physically (needs low charge or a charge transition) |
 | iPhone / iOS | Original 6-byte patch verified on iPhone 13 mini (iOS 27.2.1). The current Xbox identity recipe is Mac-verified; iPhone re-pairing and in-game rumble are not yet re-tested |
 
 Not installed: `ble_fast` (7.5 ms request is ignored by Apple and drains more battery), `cable_360` (keeps the
@@ -72,12 +73,13 @@ With the controller still connected by cable:
 
 ```bash
 python3 -m u2c_customfw patch \
-  --tweaks bt_xbox,bt_rumble,stick_precision,settings,fixes,cpu_rest,multi_host,fast_scan,ring_normal \
+  --tweaks bt_xbox,bt_rumble,stick_precision,settings,fixes,cpu_rest,multi_host,fast_scan,ring_normal,battery_alerts \
   --write --accept-disclaimer
 ```
 
 The CLI adds the hidden tweaks automatically: `ble_interval` and `battery_table` in every install, `bt_plain_icon`
-with `bt_xbox`, and `battery_log` with `cpu_rest` (13 recipes total). In the app, tick the same nine features.
+with `bt_xbox`, and `battery_log` with `cpu_rest` (14 recipes total, including `battery_alerts`). In the app, tick the
+same ten features.
 
 The toolkit puts the controller into update mode, writes the firmware (5,682 bytes changed from stock), verifies it,
 and restarts it. If update mode cannot be entered automatically: turn the controller fully off, hold **LB + RB**,
@@ -127,8 +129,8 @@ cable           2dc8:310a '8BitDo Ultimate 2C Wireless (WUKONG)'
 bluetooth_xbox  045e:0b13 '8BitDo Ultimate 2C (X/S)'
 ```
 
-The flashed bank A hashes to `11d4dc43dada08d577a995c3d3062995b11fa4cc80a3090f25e57b70d50cbaf2`, update CRC
-`0xfb323177`, and identifies as the 13 recipes listed above.
+The toolkit identifies the connected controller's firmware as original 1.09 with the 14 recipes above, including
+`battery_alerts`, `battery_table` and `battery_log`.
 
 ## Restore stock
 
