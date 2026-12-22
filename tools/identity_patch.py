@@ -23,8 +23,8 @@ Safety
 * Every write is gated on: exact stock SHA-256 of the source, the original bytes at each edited offset,
   the computed Telink CRC matching after the edit, and the result differing from stock only at the offsets
   this tool declares.
-* --apply additionally requires the live device to identify as an Ultimate 2C and to read back byte for
-  byte the stock image supplied, so a wrong or already-patched unit is refused rather than written.
+* --apply additionally requires the live device to identify as an Ultimate 2C, to match the unit backup, and
+  to hold stock 1.09 or a known image built from it, so an unknown unit or firmware is refused rather than written.
 * Banks outside the patched range, calibration, the update record, and the bootloader are never touched.
 
 Usage
@@ -40,13 +40,19 @@ Usage
   python3 identity_patch.py check   --stock u2c_1.09_1948.dat
   python3 identity_patch.py apply   --stock u2c_1.09_1948.dat --yes
   python3 identity_patch.py restore --stock u2c_1.09_1948.dat --yes
+
+  # install a built tweak image (only stock + fast_scan + identity, rebuilt and compared byte for byte)
+  python3 identity_patch.py apply --stock u2c_1.09_1948.dat \\
+      --image firmware/patched/u2c_1.09_sn30pro_fastscan.dat --yes
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import struct
 import sys
+import time
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
@@ -139,6 +145,44 @@ def parse_identity(dat: bytes) -> tuple[Identity, bytes]:
     return Identity(source, vendor, product, version), rec
 
 
+def build_fastscan(stock_dat: bytes) -> bytes:
+    """Stock 1.09 + the toolkit's fast_scan recipe + the PnP identity, rebuilt deterministically."""
+    _toolkit_path()
+    from u2c_customfw.firmware import image, recipes    # noqa: E402
+
+    if len(stock_dat) != DAT_SIZE:
+        raise Refused(f"source is {len(stock_dat)} bytes, not a 1.09-sized .dat ({DAT_SIZE})")
+    payload = stock_dat[DAT_HEADER:]
+    if len(payload) != image.BANK_A_SIZE:
+        raise Refused(f"stock payload is {len(payload):#x} bytes, expected {image.BANK_A_SIZE:#x}")
+    try:
+        built = recipes.build(payload, ["fast_scan"])
+    except recipes.RecipeError as e:
+        raise Refused(f"toolkit refused to build fast_scan from this stock image: {e}") from e
+    out = bytearray(stock_dat)
+    out[DAT_HEADER:] = built[:image.BANK_A_SIZE]
+    struct.pack_into("<H", out, PNP_PID, TARGET_PID)
+    struct.pack_into("<I", out, DAT_CRC, telink_crc(bytes(out)))
+    return bytes(out)
+
+
+def verify_candidate(stock_dat: bytes, img: bytes) -> bytes:
+    """Accept a built tweak image only if it is byte-for-byte the stock + fast_scan + identity image."""
+    if len(img) != DAT_SIZE:
+        raise Refused(f"image is {len(img)} bytes, not a 1.09-sized .dat ({DAT_SIZE})")
+    stored = struct.unpack_from("<I", img, DAT_CRC)[0]
+    if stored != telink_crc(img):
+        raise Refused(f"image CRC {stored:#010x} does not verify (computed {telink_crc(img):#010x})")
+    ident, _ = parse_identity(img)
+    if (ident.vendor, ident.product, ident.version) != (U2C_VID, TARGET_PID, 0x0001):
+        raise Refused(f"image identity {ident} is not {U2C_VID:#06x}:{TARGET_PID:#06x} r1")
+    expect = build_fastscan(stock_dat)
+    if img != expect:
+        raise Refused("image is not the exact stock 1.09 + fast_scan + identity image this tool builds; "
+                      "refusing to write it")
+    return img
+
+
 def build_patched(dat: bytes, pid: int = TARGET_PID) -> tuple[bytes, list[tuple[int, int, int]]]:
     """Return (patched .dat, diffs) where diffs are (offset, old, new) over the whole file, CRC excluded."""
     if len(dat) != DAT_SIZE:
@@ -198,15 +242,23 @@ def describe_diffs(diffs: list[tuple[int, int, int]]) -> str:
 
 # --------------------------------------------------------------------------------------------- device work
 
-def _toolkit():
-    """Import the vendored macOS toolkit (IOKit HID transport + boot protocol)."""
+def _toolkit_path() -> None:
     root = Path(__file__).resolve().parent.parent / "repositories" / "8bitdo-ultimate-2c-toolkit"
     if not (root / "u2c_customfw").is_dir():
         raise Refused(f"toolkit not found at {root}")
-    sys.path.insert(0, str(root))
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+
+
+def _toolkit():
+    """Import the vendored macOS toolkit (IOKit HID transport + boot protocol)."""
+    _toolkit_path()
     from u2c_customfw import protocol, transport                     # noqa: E402
     from u2c_customfw.protocol import app, boot                      # noqa: E402
     return protocol, transport, app, boot
+
+
+VENDOR_USAGE_PAGE = 0xFF7A  # the running controller's update channel; 0x310a also exposes a consumer-page interface
 
 
 def _find_cable(transport, want_boot: bool = False):
@@ -214,13 +266,44 @@ def _find_cable(transport, want_boot: bool = False):
 
     Update mode is preferred when it is present: both can briefly enumerate together while the controller
     finishes switching, and returning app mode for a flash would make the caller refuse for no good reason."""
-    found = {}
-    for d in transport.list_devices():
-        if d.vendor == U2C_VID and d.product in (0x310A, 0x3208):
-            found.setdefault(d.product, d)
-    if want_boot or 0x3208 in found:
-        return found.get(0x3208)
-    return found.get(0x310A)
+    devices = [d for d in transport.list_devices()
+               if d.vendor == U2C_VID and d.product in (0x310A, 0x3208)]
+    boot_dev = next((d for d in devices if d.product == 0x3208), None)
+    if want_boot or boot_dev is not None:
+        return boot_dev
+    apps = [d for d in devices if d.product == 0x310A]
+    return next((d for d in apps if d.usage_page == VENDOR_USAGE_PAGE), apps[0] if apps else None)
+
+
+def _enter_update_mode(transport, app_mod) -> bool:
+    """Restart a controller that answers by cable into update mode, as the vendored toolkit does. False if already there."""
+    dev = _find_cable(transport)
+    if dev is None:
+        raise Refused(f"no Ultimate 2C found by cable. Connect it with the cable, then retry.")
+    if dev.product == 0x3208:
+        return False
+    ch = transport.open_channel(dev, 0x81)
+    try:
+        if app_mod.open_session(ch) is None:
+            raise Refused("the controller isn't answering by cable. Unplug it and plug it back in, then retry. "
+                          "Nothing was written.")
+        head = app_mod.read(ch, 0x10000, 16)
+        if head is None:
+            raise Refused("the controller isn't answering by cable. Unplug it and plug it back in, then retry. "
+                          "Nothing was written.")
+        if head == b"\xff" * 16:
+            raise Refused("this is the 2.4 GHz dongle with the controller connected through it; turn the controller "
+                          "off and retry. Nothing was written.")
+        app_mod.enter_update_mode(ch)
+    finally:
+        ch.close()
+    end = time.time() + 8
+    while time.time() < end:
+        if _find_cable(transport, want_boot=True) is not None:
+            return True
+        time.sleep(0.3)
+    raise Refused("the controller didn't appear in update mode within 8 seconds, so nothing was written. Turn it "
+                  "fully off, then hold LB + RB while plugging in the cable until the light below the Home ring blinks white.")
 
 
 def read_device_image(transport, app, boot, mode: str) -> bytes:
@@ -344,13 +427,21 @@ def cmd_apply(a) -> int:
     src = Path(a.stock).read_bytes()
     dat = to_dat_view(src)
     verify_stock(dat)
-    patched, diffs = build_patched(dat, a.pid)
+    if a.image:
+        target = verify_candidate(dat, Path(a.image).read_bytes())
+        diffs = [(i, dat[i], target[i]) for i in range(DAT_SIZE) if dat[i] != target[i]]
+        what = f"identity {TARGET_PID:#06x} + fast_scan"
+    else:
+        target, diffs = build_patched(dat, a.pid)
+        what = f"identity {a.pid:#06x}"
     if a.dry_run:
         print("dry run: gates passed, nothing written")
-        print(describe_diffs(diffs))
+        print(f"target   sha256 {sha256(target)}  ({len(diffs)} byte(s) differ from stock)")
+        if not a.image:
+            print(describe_diffs(diffs))
         return 0
     # The payload is the .dat minus its 28-byte header, and it lands at flash 0x6000.
-    return _write(dat, patched, a, what=f"identity {a.pid:#06x}")
+    return _write(dat, target, a, what=what)
 
 
 def cmd_restore(a) -> int:
@@ -384,13 +475,15 @@ def _write(dat: bytes, patched: bytes, a, what: str) -> int:
 
     dev = _find_cable(transport)
     if dev is None:
-        raise Refused("no Ultimate 2C found by cable")
-    if dev.product != 0x3208:
-        raise Refused(
-            "the controller is not in update mode. Turn it fully off, then hold LB + RB and plug in the cable "
-            "until the light below the Home ring blinks white. Nothing was written."
-        )
+        raise Refused("no Ultimate 2C found by cable. Connect it with the cable, then retry.")
+    entered = dev.product != 0x3208
+    if entered:
+        _enter_update_mode(transport, app_mod)
+        dev = _find_cable(transport, want_boot=True)
+        if dev is None:
+            raise Refused("the controller didn't appear in update mode, so nothing was written.")
     ch = transport.open_channel(dev, 0)
+    erasing = wrote = False
     try:
         # Identity and provenance gates, using the toolkit's own checks.
         if boot.identify(ch) != boot.CONTROLLER_ID:
@@ -413,18 +506,32 @@ def _write(dat: bytes, patched: bytes, a, what: str) -> int:
             raise Refused("a firmware update is pending on this controller and could replace what is written at "
                           "the next start. Start the controller normally once, then retry. Nothing was written.")
 
-        # The unit must currently hold the stock image this patch is defined against.
+        # The unit must currently hold one of the images this project knows how to produce from the backup.
         cur = boot.read(ch, image.BASE, image.APP_SIZE)
-        if cur != backup[image.BASE:image.APP_END]:
-            raise Refused("the controller's firmware does not match the verified stock backup. It may be another "
-                          "version or already modified; nothing was written. Use 'verify' to inspect it.")
 
-        target = bytearray(image.FLASH_SIZE)
+        def bank_a(d: bytes) -> bytes:
+            return d[DAT_HEADER:] + b"\xff" * (image.APP_SIZE - image.BANK_A_SIZE)
+
+        known = {
+            "stock 1.09": backup[image.BASE:image.APP_END],
+            "identity patch": bank_a(build_patched(dat, TARGET_PID)[0]),
+            "identity + fast_scan": bank_a(build_fastscan(dat)),
+        }
+        held = next((name for name, img in known.items() if cur == img), None)
+        if held is None:
+            raise Refused("the controller's firmware matches none of stock 1.09, the identity patch, or identity + "
+                          "fast_scan. It may be another version or modified by something else; nothing was written.")
         # The payload is 0x12400 but the erased app region is 0x13000. Pad with 0xff rather than assigning the
         # short payload straight into the longer slice, which would shrink the bytearray by the 0xc00 difference.
         padded = patched[DAT_HEADER:] + b"\xff" * (image.APP_SIZE - image.BANK_A_SIZE)
         if len(padded) != image.APP_SIZE:
             raise Refused(f"internal error: payload padding gave {len(padded):#x}, expected {image.APP_SIZE:#x}")
+        if padded == cur:
+            print(f"Controller already holds {what}; nothing was written.")
+            return 0
+        print(f"Controller currently holds: {held}.")
+
+        target = bytearray(image.FLASH_SIZE)
         target[image.BASE:image.APP_END] = padded
         if len(target) != image.FLASH_SIZE:
             raise Refused("internal error: target image is not full size; nothing was written")
@@ -437,9 +544,15 @@ def _write(dat: bytes, patched: bytes, a, what: str) -> int:
             print(f"\r  {label} {pct:3d}%", end="", flush=True)
 
         plan = plan_mod.Plan(bytes(target), True, [], diff, what)
+        erasing = True
         plan_mod.apply(ch, plan, progress)
+        wrote = True
         print("\n  read-back verified: the controller now holds exactly the intended image.")
     finally:
+        # Restart out of update mode if this run entered it or wrote; an interrupted write stays there for Restore.
+        if (entered or wrote) and not (erasing and not wrote):
+            with contextlib.suppress(Exception):
+                ch.xfer(boot.request(7), 0.5)
         ch.close()
 
     print("\nDone. Unplug the cable and turn the controller off, then:")
@@ -489,6 +602,7 @@ def main(argv: list[str] | None = None) -> int:
         s.add_argument("--yes", action="store_true")
         if name == "apply":
             s.add_argument("--dry-run", action="store_true")
+            s.add_argument("--image", help="install this built image (must be exactly stock + fast_scan + identity)")
         s.set_defaults(fn=fn)
 
     a = p.parse_args(argv)
