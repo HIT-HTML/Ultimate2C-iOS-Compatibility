@@ -15,11 +15,11 @@ This repository is the hardware-verified record of the work. It documents two fi
 > The documentation in `documentation/` records the original minimal patch. The current firmware is the toolkit
 > recipe described below; `tools/identity_patch.py` is kept for the minimal path and rollback research.
 
-**Upstream tracked: toolkit v1.4.1** (tag `v1.4.1`, commit `c41a5a1`, 2026-12-25). This controller is still flashed
-with the **v1.3.0** build of the recipe. Under v1.4.1 it is recognised as firmware 1.09, but reported as an older
-install with an update available (v1.3 stick filter and old ring code). The v1.4.1 reinstall has **not** been flashed.
+**Upstream tracked: toolkit v1.4.1** (tag `v1.4.1`, commit `c41a5a1`, 2026-12-25). This controller now runs the
+**v1.4.1** build of the recipe (installed 2026-12-25, replacing the v1.3.0 build). A live read-back reports all 15
+expected recipe keys and no update available.
 
-## Latest toolkit update (v1.4.1)
+## What changed in v1.4.1 (now installed)
 
 Changes from v1.3.0 that affect this project:
 
@@ -32,7 +32,8 @@ Changes from v1.3.0 that affect this project:
 - **OTA block is now a separate hidden tweak.** `ota_block` is added automatically with any Home-ring recipe. v1.3
   had the same edit inside `fixes`; v1.4.1 reports 15 recipe keys for this recipe instead of 14.
 - **Battery alerts breathe instead of blink.** The ring breathes while charging and at 6% or less; the motors pulse
-  at 1% (about 30 minutes), every 5 minutes. v1.3's blinking ring code remains on this controller until reinstalled.
+  at 1% (about 30 minutes), every 5 minutes. Reinstalling replaced v1.3's blinking ring code on 2026-12-25; the
+  physical alerts have not yet been observed.
 - **New optional controls.** Home hold time (`home_hold`, `--home-hold`, `--home-restart`) and one controller name
   for every mode (`--name`; the app's Controller name box is visible again). Neither is used by this recipe.
 - No change to the recipe choices here: Xbox Series X|S identity, Bluetooth rumble, settings, four pairing channels,
@@ -45,18 +46,17 @@ Changes from v1.3.0 that affect this project:
 | Native Xbox Series X\|S identity over Bluetooth (`045e:0b13`, name "8BitDo Ultimate 2C (X/S)") | Verified on Mac (HID descriptor hash matches Xbox descriptor; GameController reports Xbox One, SDL3 reports Xbox Series X) |
 | Rumble over Bluetooth | Verified on Mac over BLE (direct HID reports + `SDL_RumbleGamepad`; motor physically audible; still to confirm in iPhone games) |
 | Game Mode input cadence on Mac | Verified: **7.5 ms / 133 Hz** with Game Mode on, versus 15 ms / 107 Hz off |
-| Finer stick movement | Current flash has v1.3's `stick_precision` (threshold 20 → 14 of 4096): full 0–65535 stick range seen; slow-aim stepping not measured. v1.4.1's margin-12 filter is not yet flashed or measured here |
+| Finer stick movement | v1.4.1's margin-12 filter installed 2026-12-25 (replaced v1.3's threshold 20 → 14 of 4096). Full 0–65535 stick range was seen on the v1.3 filter; slow-aim stepping and the new filter's feel are not yet measured here |
 | Controller settings (dead zones, stick/trigger ranges, L4/R4 mapping, vibration strength, idle timeout, button layout) | Verified over cable: setting vibration to 0 silenced rumble, reloading defaults restored it |
 | Several Bluetooth devices (4 pairing channels) | Record present and valid; controller is on channel 3. Physical power-on switching not yet tested |
 | Fixes + Processor rest + battery log | Installed (`fixes` combined); battery log parsed (3 power-ons, 14 min, 14.98 ms logged interval) |
 | Battery level (measured table) | Installed; firmware read 100%, 4236 mV by cable. Full-discharge accuracy not tested |
-| Battery alerts | v1.3 blinking version installed; physical alerts not yet triggered/observed. v1.4.1's breathing ring (≤6%) and 1% motor pulses are not yet flashed or tested |
-| Bluetooth firmware update closed (`ota_block`) | Present and hidden: v1.3 included the edit in `fixes`; v1.4.1 installs and reports it separately |
+| Battery alerts | v1.4.1 breathing ring (≤6%) and 1% motor pulses installed 2026-12-25, replacing v1.3's blinking code; physical alerts not yet triggered/observed |
+| Bluetooth firmware update closed (`ota_block`) | Installed and reported as a separate hidden recipe; v1.3 included the edit inside `fixes` |
 | iPhone / iOS | Original 6-byte patch verified on iPhone 13 mini (iOS 27.2.1). The current Xbox identity recipe is Mac-verified; iPhone re-pairing and in-game rumble are not yet re-tested |
 
 Not installed: `ble_fast` (7.5 ms request is ignored by Apple and drains more battery), `cable_360` (keeps the
-Settings tab working over cable), `bt_rumble_long`, ring dimming, `stick_raw`, `home_hold`, and the v1.4.1 refresh of
-`stick_precision`/ring code.
+Settings tab working over cable), `bt_rumble_long`, ring dimming, `stick_raw`, `home_hold`.
 
 ## Installation (recommended: U2C Firmware Toolkit recipe)
 
@@ -111,9 +111,9 @@ with `bt_xbox`, `battery_log` with `cpu_rest`, and `ota_block` with any Home-rin
 **Dimmer LEDs** (both on by default), plus **Home hold time**, **Unfiltered stick movement** and **Faster Bluetooth
 input**; **Sticks keep it awake** + **Faster reconnect** together are the `fixes` above.
 
-The latest command builds a different image from the installed v1.3.0 build: offline comparison shows **805 bytes
-changed versus the v1.3.0 build**, and **5,554 bytes changed versus stock** in the 77,824-byte app image (2,782 in the
-74,752-byte stock payload + 2,772 in the appended region). Reinstalling writes these v1.4.1 updates.
+This is the command used on 2026-12-25 to refresh the controller from v1.3.0 to v1.4.1. The tool reported **805 bytes
+changed** (matching the offline comparison), and the v1.4.1 image differs from stock by **5,554 bytes** in the
+77,824-byte app image (2,782 in the 74,752-byte stock payload + 2,772 in the appended region).
 
 The toolkit puts the controller into update mode, writes the firmware, verifies it, and restarts it. If update mode
 cannot be entered automatically: turn the controller fully off, hold **LB + RB**, plug in the cable, and wait until
@@ -165,9 +165,8 @@ bluetooth_xbox  045e:0b13 '8BitDo Ultimate 2C (X/S)'
 ```
 
 `report` shows the firmware state from the newest backup (stock on this unit); for live state, use the app's
-**Firmware** tab. With the current v1.3.0 install, v1.4.1 recognises the controller as original 1.09 with all ten
-visible tweaks and five hidden ones, but marks it **older / update available** because `stick_precision` is the v1.3
-form. After reinstalling the tweaks with v1.4.1, it reads as current.
+**Firmware** tab. Read live after the refresh, v1.4.1 reports original 1.09 with all ten visible tweaks and five
+hidden ones, `older=False`, `outdated=False` and no update available.
 
 The minimal fast_scan patch tool remains compatible: under toolkit v1.4.1,
 `tools/identity_patch.py` rebuilds `firmware/patched/u2c_1.09_sn30pro_fastscan.dat` byte-for-byte.
