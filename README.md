@@ -15,43 +15,71 @@ This repository is the hardware-verified record of the work. It documents two fi
 > The documentation in `documentation/` records the original minimal patch. The current firmware is the toolkit
 > recipe described below; `tools/identity_patch.py` is kept for the minimal path and rollback research.
 
-## What the installed recipe does
+**Upstream tracked: toolkit v1.4.1** (tag `v1.4.1`, commit `c41a5a1`, 2026-12-25). This controller is still flashed
+with the **v1.3.0** build of the recipe. Under v1.4.1 it is recognised as firmware 1.09, but reported as an older
+install with an update available (v1.3 stick filter and old ring code). The v1.4.1 reinstall has **not** been flashed.
 
-| Feature | Status |
+## Latest toolkit update (v1.4.1)
+
+Changes from v1.3.0 that affect this project:
+
+- **Finer stick movement rewritten.** `stick_precision` now follows the stick with a 12-step margin instead of only
+  lowering the original limit to 14. v1.3 firmware is still recognised as `stick_precision@1.3` and is marked
+  older/update-available. New optional alternative: `stick_raw` (unfiltered).
+- **Fixes can stay combined or be split.** `fixes` still installs both parts, or you can choose `idle_sticks`
+  (sticks keep the controller awake) and `idle_reconnect` (full reconnect search and restart on unplug) separately.
+  This recipe keeps combined `fixes`.
+- **OTA block is now a separate hidden tweak.** `ota_block` is added automatically with any Home-ring recipe. v1.3
+  had the same edit inside `fixes`; v1.4.1 reports 15 recipe keys for this recipe instead of 14.
+- **Battery alerts breathe instead of blink.** The ring breathes while charging and at 6% or less; the motors pulse
+  at 1% (about 30 minutes), every 5 minutes. v1.3's blinking ring code remains on this controller until reinstalled.
+- **New optional controls.** Home hold time (`home_hold`, `--home-hold`, `--home-restart`) and one controller name
+  for every mode (`--name`; the app's Controller name box is visible again). Neither is used by this recipe.
+- No change to the recipe choices here: Xbox Series X|S identity, Bluetooth rumble, settings, four pairing channels,
+  fast scan, processor rest and restore commands stay the same. The latest app requires macOS 14 or later.
+
+## What the recipe does
+
+| Feature | Status on this controller |
 | --- | --- |
 | Native Xbox Series X\|S identity over Bluetooth (`045e:0b13`, name "8BitDo Ultimate 2C (X/S)") | Verified on Mac (HID descriptor hash matches Xbox descriptor; GameController reports Xbox One, SDL3 reports Xbox Series X) |
 | Rumble over Bluetooth | Verified on Mac over BLE (direct HID reports + `SDL_RumbleGamepad`; motor physically audible; still to confirm in iPhone games) |
 | Game Mode input cadence on Mac | Verified: **7.5 ms / 133 Hz** with Game Mode on, versus 15 ms / 107 Hz off |
-| Finer stick movement (`stick_precision`, threshold 20 → 14 of 4096) | Installed; full 0–65535 stick range seen in capture; slow-aim stepping not measured |
+| Finer stick movement | Current flash has v1.3's `stick_precision` (threshold 20 → 14 of 4096): full 0–65535 stick range seen; slow-aim stepping not measured. v1.4.1's margin-12 filter is not yet flashed or measured here |
 | Controller settings (dead zones, stick/trigger ranges, L4/R4 mapping, vibration strength, idle timeout, button layout) | Verified over cable: setting vibration to 0 silenced rumble, reloading defaults restored it |
 | Several Bluetooth devices (4 pairing channels) | Record present and valid; controller is on channel 3. Physical power-on switching not yet tested |
-| Fixes + Processor rest + battery log | Installed; battery log parsed (3 power-ons, 14 min, 14.98 ms logged interval) |
+| Fixes + Processor rest + battery log | Installed (`fixes` combined); battery log parsed (3 power-ons, 14 min, 14.98 ms logged interval) |
 | Battery level (measured table) | Installed; firmware read 100%, 4236 mV by cable. Full-discharge accuracy not tested |
-| Battery alerts | Installed: ring blink and motor pulses for low battery and charging start/complete. Not yet observed physically (needs low charge or a charge transition) |
+| Battery alerts | v1.3 blinking version installed; physical alerts not yet triggered/observed. v1.4.1's breathing ring (≤6%) and 1% motor pulses are not yet flashed or tested |
+| Bluetooth firmware update closed (`ota_block`) | Present and hidden: v1.3 included the edit in `fixes`; v1.4.1 installs and reports it separately |
 | iPhone / iOS | Original 6-byte patch verified on iPhone 13 mini (iOS 27.2.1). The current Xbox identity recipe is Mac-verified; iPhone re-pairing and in-game rumble are not yet re-tested |
 
 Not installed: `ble_fast` (7.5 ms request is ignored by Apple and drains more battery), `cable_360` (keeps the
-Settings tab working over cable), `bt_rumble_long`, ring dimming.
+Settings tab working over cable), `bt_rumble_long`, ring dimming, `stick_raw`, `home_hold`, and the v1.4.1 refresh of
+`stick_precision`/ring code.
 
 ## Installation (recommended: U2C Firmware Toolkit recipe)
 
 ### Requirements
 
-- **8BitDo Ultimate 2C Wireless** on stock firmware **1.09**, with a USB cable.
-- A Mac running macOS 13 or later (to run the toolkit). iPhone pairing happens after flashing.
+- **8BitDo Ultimate 2C Wireless** on stock firmware **1.09**, with a USB data cable.
+- A Mac running **macOS 14 or later** for the latest toolkit. iPhone pairing happens after flashing.
 - Python 3.12+ if using the command line, or the toolkit app / Homebrew package.
 
 ### 1. Get the toolkit
 
 Use the [upstream releases](https://github.com/arithon-f/8bitdo-ultimate-2c-toolkit/releases) app, or install via
-Homebrew, or clone the source used for this controller:
+Homebrew, or clone the source tracked by this project:
 
 ```bash
 mkdir -p repositories
 git clone https://github.com/arithon-f/8bitdo-ultimate-2c-toolkit.git repositories/8bitdo-ultimate-2c-toolkit
 cd repositories/8bitdo-ultimate-2c-toolkit
-git checkout v1.3.0   # v1.3.0 + two docs-only commits (HEAD 4e89649) was the exact tree used
+git checkout v1.4.1
 ```
+
+If the clone already exists: `git fetch --tags && git checkout v1.4.1`. Tag `v1.4.1` (`c41a5a1`) is the version
+checked for this update; this controller was originally flashed from `v1.3.0` plus two docs-only commits (`4e89649`).
 
 `repositories/` is gitignored here: the toolkit is GPL-3.0-or-later and is not vendored in this repository. Keep
 `firmware/original/u2c_1.09_1948.dat` untouched or let the toolkit download stock 1.09 itself.
@@ -78,17 +106,23 @@ python3 -m u2c_customfw patch \
 ```
 
 The CLI adds the hidden tweaks automatically: `ble_interval` and `battery_table` in every install, `bt_plain_icon`
-with `bt_xbox`, and `battery_log` with `cpu_rest` (14 recipes total, including `battery_alerts`). In the app, tick the
-same ten features.
+with `bt_xbox`, `battery_log` with `cpu_rest`, and `ota_block` with any Home-ring recipe — **10 visible + 5 hidden =
+15 recipes total**. In the app, keep the matching choices and untick **Xbox 360 controller over cable** and
+**Dimmer LEDs** (both on by default), plus **Home hold time**, **Unfiltered stick movement** and **Faster Bluetooth
+input**; **Sticks keep it awake** + **Faster reconnect** together are the `fixes` above.
 
-The toolkit puts the controller into update mode, writes the firmware (5,682 bytes changed from stock), verifies it,
-and restarts it. If update mode cannot be entered automatically: turn the controller fully off, hold **LB + RB**,
-plug in the cable, and wait until the small light below the Home ring blinks white.
+The latest command builds a different image from the installed v1.3.0 build: offline comparison shows **805 bytes
+changed versus the v1.3.0 build**, and **5,554 bytes changed versus stock** in the 77,824-byte app image (2,782 in the
+74,752-byte stock payload + 2,772 in the appended region). Reinstalling writes these v1.4.1 updates.
+
+The toolkit puts the controller into update mode, writes the firmware, verifies it, and restarts it. If update mode
+cannot be entered automatically: turn the controller fully off, hold **LB + RB**, plug in the cable, and wait until
+the small light below the Home ring blinks white.
 
 ### 4. Pair on Mac and iPhone
 
 After flashing, the controller advertises as **"8BitDo Ultimate 2C (X/S)"** (`045e:0b13`). If a device was paired
-with the old identity, remove/"Forget This Device" and pair again.
+with the old identity or you changed its Bluetooth name, remove/"Forget This Device" and pair again.
 
 Pairing channels are selected **at power-on**:
 
@@ -108,6 +142,7 @@ each channel separately (for example channel 1 for Mac, channel 2 for iPhone). T
 channel 3, which the Mac is paired to.
 
 On macOS, enable **Game Mode** (automatic for full-screen games on recent macOS) to get the 7.5 ms BLE cadence.
+Over Bluetooth, the battery level can take up to 3 minutes to appear.
 
 ### 5. Optional: controller settings
 
@@ -129,8 +164,13 @@ cable           2dc8:310a '8BitDo Ultimate 2C Wireless (WUKONG)'
 bluetooth_xbox  045e:0b13 '8BitDo Ultimate 2C (X/S)'
 ```
 
-The toolkit identifies the connected controller's firmware as original 1.09 with the 14 recipes above, including
-`battery_alerts`, `battery_table` and `battery_log`.
+`report` shows the firmware state from the newest backup (stock on this unit); for live state, use the app's
+**Firmware** tab. With the current v1.3.0 install, v1.4.1 recognises the controller as original 1.09 with all ten
+visible tweaks and five hidden ones, but marks it **older / update available** because `stick_precision` is the v1.3
+form. After reinstalling the tweaks with v1.4.1, it reads as current.
+
+The minimal fast_scan patch tool remains compatible: under toolkit v1.4.1,
+`tools/identity_patch.py` rebuilds `firmware/patched/u2c_1.09_sn30pro_fastscan.dat` byte-for-byte.
 
 ## Restore stock
 
@@ -153,7 +193,7 @@ re-pair, because they cache the old identity.
 | `documentation/REPORT.md` | Research: Bluetooth PnP ID, HID descriptor, Apple admission, risks |
 | `documentation/GUIDE.md` | Install/verify/restore for the **minimal 6-byte SN30 Pro+ patch** |
 | `documentation/TEST-REPORT.md` | Hardware evidence for the minimal patch on iPhone 13 mini and Mac |
-| `tools/identity_patch.py` | Minimal identity patch tool (6-byte `0x6002`, plus verified fast_scan image path) |
+| `tools/identity_patch.py` | Minimal identity patch tool (6-byte `0x6002`, plus verified fast_scan image path; still byte-identical under toolkit v1.4.1) |
 | `tools/gc_probe.swift` | GameController.framework control/descriptor probe |
 | `tools/latency_probe.swift` | Read-only HID/GameController cadence and latency probe |
 | `firmware/SHA256SUMS` | Hashes of vendor stock and minimal patched images (binaries are not committed) |
@@ -161,6 +201,7 @@ re-pair, because they cache the old identity.
 ## Credits and disclaimer
 
 The firmware building, safeguards and app come from
-[arithon-f/8bitdo-ultimate-2c-toolkit](https://github.com/arithon-f/8bitdo-ultimate-2c-toolkit) (GPL-3.0-or-later).
-Not affiliated with or endorsed by 8BitDo. Installing modified firmware likely voids the controller's warranty; use
-at your own risk. Firmware backups, logs and vendor binaries are deliberately excluded from this repository.
+[arithon-f/8bitdo-ultimate-2c-toolkit](https://github.com/arithon-f/8bitdo-ultimate-2c-toolkit) (GPL-3.0-or-later),
+tracked here at **v1.4.1**. Not affiliated with or endorsed by 8BitDo. Installing modified firmware likely voids the
+controller's warranty; use at your own risk. Firmware backups, logs and vendor binaries are deliberately excluded
+from this repository.

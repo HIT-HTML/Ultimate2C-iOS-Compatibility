@@ -1,8 +1,8 @@
 # Install and restore (minimal SN30 Pro+ patch)
 
 > This guide covers the original **minimal** 6-byte patch. The controller's current firmware is the U2C Firmware
-> Toolkit Xbox Series X|S recipe (with rumble, settings, multi-host, etc.); see the [README](../README.md) for the
-> current installation and restore steps.
+> Toolkit Xbox Series X|S recipe (with rumble, settings, multi-host, etc.); this project tracks upstream toolkit
+> v1.4.1. See the [README](../README.md) for the current installation and restore steps.
 
 The change is **6 bytes**: Bluetooth product ID `0x301b` → `0x6002`, plus the 4-byte update CRC that guards it.
 
